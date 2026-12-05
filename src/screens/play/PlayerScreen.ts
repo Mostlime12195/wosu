@@ -39,7 +39,7 @@ import { NO_MODS, audioPitch, extraLives, flashlightSettings, hiddenSettings, in
 import { Flashlight } from '../../gameplay/Flashlight';
 import type { ScoreResult } from '../../gameplay/ScoreResult';
 import { HealthProcessor } from '../../gameplay/scoring/HealthProcessor';
-import { difficultyMultiplier, ScoreProcessor } from '../../gameplay/scoring/ScoreProcessor';
+import { difficultyMultiplier, ScoreProcessor, computeStandardisedMaxima } from '../../gameplay/scoring/ScoreProcessor';
 import { actionLabel, type Action } from '../../input/bindings';
 import { formatBeatmapOffset, type PlayTiming } from '../../gameplay/offsetCalibration';
 import { beatmapOffsets, offsetKeyFor } from '../../storage/BeatmapOffsets';
@@ -278,17 +278,21 @@ export class PlayerScreen extends Screen {
             sliderTrackOverride: chain.config('sliderTrackOverride') ?? null,
             sliderBorder: chain.config('sliderBorder') ?? null,
         };
-        // A replay judges with the mechanics its score was set with.
+        // A replay judges with the mechanics and scoring it was set with.
         const mechanics = o.replay?.mechanics ?? g.settings.gameplayMechanics.value;
+        const scoringMode = o.replay?.scoringMode ?? g.settings.scoringMode.value;
         const beatmap = (this.beatmap = buildPlayableBeatmap(data, mods, playableOptions(mechanics)));
         const d = o.data.difficulty;
         const objectCount = beatmap.hitObjects.length;
         const breakTime = beatmap.breaks.reduce((t, b) => t + Math.max(0, b.endTime - b.startTime), 0);
+        const maxima = scoringMode === 'standardised' ? computeStandardisedMaxima(beatmap, mechanics) : null;
         this.score = new ScoreProcessor({
             difficultyMultiplier: difficultyMultiplier(
                 { hp: d.hpDrainRate, cs: d.circleSize, od: d.overallDifficulty }, objectCount, beatmap.endTime - beatmap.startTime - breakTime),
             modMultiplier: scoreMultiplier(mods),
             mechanics,
+            scoringMode,
+            ...(maxima ? { maxComboPortion: maxima.maxComboPortion, maxAccuracyCount: maxima.maxAccuracyCount } : {}),
         });
         const noFail = mods.has('NF') || this.mode === 'autoplay' || this.mode === 'relax' || this.mode === 'autopilot';
         this.health = new HealthProcessor({
@@ -1438,7 +1442,7 @@ export class PlayerScreen extends Screen {
             result.player = watched.player;
             result.date = watched.date;
         } else if (this.recorder) {
-            replay = { events: this.recorder.events, mods: result.mods, modSettings: result.modSettings, mechanics: this.rules.mechanics, player: result.player, date: result.date };
+            replay = { events: this.recorder.events, mods: result.mods, modSettings: result.modSettings, mechanics: this.rules.mechanics, scoringMode: this.score.scoringMode, player: result.player, date: result.date };
             void this.saveScore(result, replay);
         }
         tween(this.root, { alpha: 0 }, { duration: 400 }).finished.then(() => {
@@ -1576,6 +1580,7 @@ export class PlayerScreen extends Screen {
                 date: r.date,
                 player: r.player,
                 mechanics: replay.mechanics,
+                scoringMode: replay.scoringMode,
                 ...(r.pp != null ? { pp: r.pp } : {}),
             }, data);
         } catch (e) {

@@ -2,7 +2,7 @@ import { Bindable, BindableNumber } from '../core/Bindable';
 import type { RendererPreference } from '../app/App';
 import { isModAcronym, sanitizeMods, sortedMods, type ModAcronym } from '../gameplay/mods';
 import type { ProviderId } from '../online/providers';
-import { DEFAULT_MECHANICS, type GameplayMechanics } from '../gameplay/scoring/mechanics';
+import { DEFAULT_MECHANICS, DEFAULT_SCORING_MODE, type GameplayMechanics, type ScoringMode } from '../gameplay/scoring/mechanics';
 import { SENSITIVITY_MAX, SENSITIVITY_MIN } from '../input/RelativePointer';
 import { DEFAULT_WOSU_SKIN, sanitizeWosuSkin, type WosuSkinOptions } from '../skin/wosu/options';
 
@@ -24,6 +24,7 @@ const ENUM_VALUES: Record<string, readonly string[]> = {
     hudVisibility: ['always', 'hideDuringGameplay', 'never'],
     keyOverlayStyle: ['lazer', 'stable'],
     gameplayMechanics: ['lazer', 'stable'],
+    scoringMode: ['standardised', 'classic'],
     confineMouse: ['never', 'duringGameplay', 'always'],
     menuBackgroundSource: ['skin', 'beatmap'],
 };
@@ -67,6 +68,8 @@ export class GameSettings {
     readonly comboBursts = new Bindable(true);
     /** Note lock, slider, spinner and health rules: osu!lazer's (default) or osu!stable's. */
     readonly gameplayMechanics = new Bindable<GameplayMechanics>(DEFAULT_MECHANICS);
+    /** Score number: lazer's 1M standardised or stable's ScoreV1 classic (default, wosu!'s existing scores). */
+    readonly scoringMode = new Bindable<ScoringMode>(DEFAULT_SCORING_MODE);
 
     // HUD (lazer's HUD settings, plus per-element toggles)
     readonly hudVisibility = new Bindable<HudVisibility>('always');

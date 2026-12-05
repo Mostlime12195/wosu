@@ -1,9 +1,9 @@
 import { difficultyRange } from '../../core/math';
 
 /**
- * Which client's gameplay mechanics to reproduce. Scoring is ScoreV1 in
- * both; they differ in note lock (hit policy), slider tracking and tail
- * leniency, spinner requirements and health.
+ * Which client's gameplay mechanics to reproduce. They differ in note lock
+ * (hit policy), slider tracking and tail leniency, spinner requirements
+ * and health (scoring is separate, see ScoringMode):
  *
  *  - `lazer`: osu!lazer's defaults (no mods): StartTimeOrderedHitPolicy,
  *    SliderInputManager tracking with the tail judged at the true end
@@ -23,6 +23,21 @@ export const GAMEPLAY_MECHANICS: readonly GameplayMechanics[] = ['lazer', 'stabl
 
 /** wosu! is modelled on lazer, so its mechanics are the default. */
 export const DEFAULT_MECHANICS: GameplayMechanics = 'lazer';
+
+/**
+ * Which score number to show (lazer's Score display mode), independent of
+ * mechanics. `standardised` is osu!lazer standardised scoring (1,000,000 +
+ * spinner bonus); `classic` is osu!stable ScoreV1 (combo-scaled, uncapped).
+ * Accuracy and grades stay tied to mechanics; only the score number follows
+ * this. Default `classic` preserves wosu!'s existing scores; opt into
+ * `standardised` for lazer numbers.
+ */
+export type ScoringMode = 'standardised' | 'classic';
+
+export const SCORING_MODES: readonly ScoringMode[] = ['standardised', 'classic'];
+
+/** wosu! historically scores ScoreV1, so classic stays the default. */
+export const DEFAULT_SCORING_MODE: ScoringMode = 'classic';
 
 /** osu!'s fixed miss window: early clicks within it miss (lazer OsuHitWindows.MISS_WINDOW). */
 export const MISS_WINDOW = 400;
