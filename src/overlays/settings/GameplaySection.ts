@@ -1,5 +1,5 @@
 import type { Game } from '../../app/Game';
-import type { GameplayMechanics } from '../../gameplay/scoring/mechanics';
+import type { GameplayMechanics, ScoringMode } from '../../gameplay/scoring/mechanics';
 import type { HudVisibility, KeyOverlayStyle } from '../../settings/Settings';
 import { buttonRow, checkboxRow, dropdownRow, mult, pct, sliderRow } from './rows';
 import type { SectionDef } from './types';
@@ -91,6 +91,13 @@ export function gameplaySection(game: Game): SectionDef {
                     ], s.gameplayMechanics, {
                         description: 'Note lock, slider, spinner and health rules. lazer: a later note is only locked until the earlier one\'s time, late slider heads keep the ticks they passed, missed slider ends cost no health. stable: classic note lock, the legacy slider end and stable\'s spinner and HP rules. Applies from the next play.',
                         keywords: 'notelock note lock classic stable lazer slider spinner hp health drain mechanics rules',
+                    }),
+                    dropdownRow<ScoringMode>('Scoring mode', [
+                        { value: 'standardised', label: 'Standardised (lazer 1M)' },
+                        { value: 'classic', label: 'Classic (ScoreV1)' },
+                    ], s.scoringMode, {
+                        description: 'Score number only (accuracy and grades stay tied to mechanics). Standardised: lazer 1M + spinner bonus. Classic: stable ScoreV1, combo-scaled and uncapped. Applies from the next play.',
+                        keywords: 'score scoring standardised classic lazer stable v1 v2 1m display',
                     }),
                     checkboxRow('Fullscreen when playing', s.fullscreenOnPlay),
                     sliderRow('Hold-to-confirm activation time', s.holdToConfirmMs, v => `${Math.round(v)} ms`, {

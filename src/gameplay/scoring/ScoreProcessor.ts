@@ -1,7 +1,8 @@
 import { Signal } from '../../core/Signal';
 import type { Grade } from '../../storage/ScoreStore';
+import type { PlayableBeatmap } from '../../beatmap/types';
 import type { ComboEndVariant } from './comboEnd';
-import { DEFAULT_MECHANICS, type GameplayMechanics } from './mechanics';
+import { DEFAULT_MECHANICS, DEFAULT_SCORING_MODE, type GameplayMechanics, type ScoringMode } from './mechanics';
 
 /** Main judgements (circles, slider ends, spinners). */
 export type HitResult = 'great' | 'ok' | 'meh' | 'miss';
@@ -15,8 +16,13 @@ export interface ScoreOptions {
     difficultyMultiplier: number;
     /** Product of the selected mods' score multipliers. */
     modMultiplier: number;
-    /** Whose accuracy and rank rules apply (default lazer, see GameplayMechanics). */
+    /** Whose judgement rules apply (default lazer, see GameplayMechanics). */
     mechanics?: GameplayMechanics;
+    /** Which score number to show (default classic, see ScoringMode). */
+    scoringMode?: ScoringMode;
+    /** Standardised maxima (see computeStandardisedMaxima); required for its 1M score. */
+    maxComboPortion?: number;
+    maxAccuracyCount?: number;
 }
 
 /**
@@ -27,20 +33,34 @@ export interface ScoreOptions {
 const LAZER_TICK_VALUE = 30;
 const LAZER_TAIL_VALUE = 150;
 
+/** lazer ScoreProcessor: standardised 1M split, combo uses sqrt (COMBO_EXPONENT). */
+export const LAZER_MAX_SCORE = 1_000_000;
+const LAZER_COMBO_EXPONENT = 0.5;
+/** lazer spinner spins are bonus (SmallBonus 10, LargeBonus 50). */
+const LAZER_SPIN_VALUE = 10;
+const LAZER_SPIN_BONUS_VALUE = 50;
+
 /**
- * osu!stable ScoreV1 rules:
- *  - main judgements add value × (1 + max(combo−1, 0) × diff × mods / 25),
- *    using the combo *before* the hit;
- *  - slider head/repeat/tail add 30, ticks 10, each also +1 combo; a
- *    missed head/tick/repeat breaks combo, a missed tail does not;
- *  - spinner spins add 100, bonus spins 1100 (stable's +1000 bonus on top
- *    of the spin's 100, as lazer's OsuLegacyScoreSimulator reproduces).
+ * Scoring (`scoringMode`, independent of `mechanics`):
+ *  - standardised: osu!lazer standardised scoring, 1,000,000 + spinner
+ *    bonus (500k accuracy × combo progress + 500k accuracy^5 × judgement
+ *    progress + bonus, times the mods' multiplier). Combo progress weighs
+ *    each judgement's max value by sqrt(combo after it), as lazer's
+ *    ScoreProcessor.GetComboScoreChange does.
+ *  - classic: osu!stable ScoreV1:
+ *    - main judgements add value × (1 + max(combo−1, 0) × diff × mods / 25),
+ *      using the combo *before* the hit;
+ *    - slider head/repeat/tail add 30, ticks 10, each also +1 combo; a
+ *      missed head/tick/repeat breaks combo, a missed tail does not;
+ *    - spinner spins add 100, bonus spins 1100 (stable's +1000 bonus on top
+ *      of the spin's 100, as lazer's OsuLegacyScoreSimulator reproduces).
  *
  * Counts (300/100/50/miss) hold one judgement per object. Which one, and
- * how accuracy and the rank follow, depends on the mechanics:
+ * how accuracy and the rank follow, stays tied to the mechanics:
  *  - stable: a slider's judgement is its end result (by the parts hit),
  *    accuracy is the classic count formula and ranks are stable's
- *    count ratios;
+ *    count ratios (classic scoring only; standardised always uses the
+ *    base-score ratio);
  *  - lazer (non-classic sliders): a slider's judgement is its head's
  *    timing judgement (so a missed head is a miss and a late one a 100 or
  *    50), applied through `applyMain` when the head is judged; accuracy is
@@ -65,9 +85,16 @@ export class ScoreProcessor {
     sliderEndsHit = 0;
     sliderEndsTotal = 0;
     readonly mechanics: GameplayMechanics;
-    /** lazer: base score earned / available so far (its accuracy). */
+    readonly scoringMode: ScoringMode;
+    /** Base score earned / available so far (lazer accuracy). */
     private accuracyBase = 0;
     private accuracyMax = 0;
+    /** Standardised: combo and judgement progress toward the map's maxima. */
+    private currentComboPortion = 0;
+    private currentBonus = 0;
+    private currentAccuracyCount = 0;
+    private maxComboPortion: number;
+    private maxAccuracyCount: number;
     readonly changed = new Signal<[]>();
     /** Emitted when a combo ≥ 1 breaks, with the combo that was lost. */
     readonly comboBroken = new Signal<[previous: number]>();
@@ -77,6 +104,15 @@ export class ScoreProcessor {
 
     constructor(private readonly opts: ScoreOptions) {
         this.mechanics = opts.mechanics ?? DEFAULT_MECHANICS;
+        this.scoringMode = opts.scoringMode ?? DEFAULT_SCORING_MODE;
+        this.maxComboPortion = opts.maxComboPortion ?? 0;
+        this.maxAccuracyCount = opts.maxAccuracyCount ?? 0;
+    }
+
+    /** Maxima from the beatmap (see computeStandardisedMaxima); call before judging standardised. */
+    setMaxima(maxComboPortion: number, maxAccuracyCount: number): void {
+        this.maxComboPortion = maxComboPortion;
+        this.maxAccuracyCount = maxAccuracyCount;
     }
 
     get judgedCount(): number {
@@ -84,10 +120,14 @@ export class ScoreProcessor {
     }
 
     get accuracy(): number {
-        if (this.mechanics === 'lazer') return this.accuracyMax > 0 ? this.accuracyBase / this.accuracyMax : 1;
-        const n = this.judgedCount;
-        if (n === 0) return 1;
-        return (300 * this.count300 + 100 * this.count100 + 50 * this.count50) / (300 * n);
+        // Only stable + classic uses the count formula; standardised and all
+        // lazer play use the base-score ratio (so score and accuracy agree).
+        if (this.mechanics === 'stable' && this.scoringMode === 'classic') {
+            const n = this.judgedCount;
+            if (n === 0) return 1;
+            return (300 * this.count300 + 100 * this.count100 + 50 * this.count50) / (300 * n);
+        }
+        return this.accuracyMax > 0 ? this.accuracyBase / this.accuracyMax : 1;
     }
 
     /**
@@ -99,7 +139,6 @@ export class ScoreProcessor {
         const comboBefore = this.combo;
         this.accuracyBase += value;
         this.accuracyMax += RESULT_VALUE.great;
-        this.score += value + (value * Math.max(comboBefore - 1, 0) * this.opts.difficultyMultiplier * this.opts.modMultiplier) / 25;
         switch (result) {
             case 'great': this.count300++; break;
             case 'ok': this.count100++; break;
@@ -111,6 +150,14 @@ export class ScoreProcessor {
         if (affectsCombo) {
             if (result === 'miss') this.breakCombo();
             else this.incrementCombo();
+        }
+        if (this.scoringMode === 'classic') {
+            this.score += value + (value * Math.max(comboBefore - 1, 0) * this.opts.difficultyMultiplier * this.opts.modMultiplier) / 25;
+        } else {
+            this.currentAccuracyCount++;
+            // lazer GetComboScoreChange: max value × combo^0.5 (miss: combo 0 → 0).
+            this.currentComboPortion += RESULT_VALUE.great * Math.pow(this.combo, LAZER_COMBO_EXPONENT);
+            this.updateStandardisedScore();
         }
         this.judged.emit(result);
         this.changed.emit();
@@ -130,19 +177,53 @@ export class ScoreProcessor {
             this.accuracyMax += value;
             if (hit) this.accuracyBase += value;
         }
-        if (hit) {
-            this.score += kind === 'tick' ? 10 : 30;
-            this.incrementCombo();
-        } else if (kind !== 'tail') {
-            this.breakCombo();
+        if (hit) this.incrementCombo();
+        else if (kind !== 'tail') this.breakCombo();
+        if (this.scoringMode === 'classic') {
+            if (hit) this.score += kind === 'tick' ? 10 : 30;
+            this.changed.emit();
+            return;
         }
+        if (kind === 'head') {
+            // Stable head (lazer heads go through applyMain): combo only,
+            // like a legacy increase — no accuracy, no combo portion.
+            this.changed.emit();
+            return;
+        }
+        const maxValue = kind === 'tail' ? LAZER_TAIL_VALUE : LAZER_TICK_VALUE;
+        this.currentAccuracyCount++;
+        if (kind === 'tail' && !hit) {
+            // lazer SliderTailHit MinResult IgnoreMiss: no score, combo kept.
+            this.updateStandardisedScore();
+            this.changed.emit();
+            return;
+        }
+        this.currentComboPortion += maxValue * Math.pow(this.combo, LAZER_COMBO_EXPONENT);
+        this.updateStandardisedScore();
         this.changed.emit();
     }
 
     /** One scoring spinner rotation (bonus once the spinner is cleared). */
     applySpin(bonus: boolean): void {
-        this.score += bonus ? 1100 : 100;
+        if (this.scoringMode === 'classic') {
+            this.score += bonus ? 1100 : 100;
+            this.changed.emit();
+            return;
+        }
+        this.currentBonus += bonus ? LAZER_SPIN_BONUS_VALUE : LAZER_SPIN_VALUE;
+        this.updateStandardisedScore();
         this.changed.emit();
+    }
+
+    /** Recompute the standardised 1M score from the current progress. */
+    private updateStandardisedScore(): void {
+        const acc = this.accuracyMax > 0 ? this.accuracyBase / this.accuracyMax : 1;
+        const comboProgress = this.maxComboPortion > 0 ? this.currentComboPortion / this.maxComboPortion : 1;
+        const accuracyProgress = this.maxAccuracyCount > 0 ? this.currentAccuracyCount / this.maxAccuracyCount : 1;
+        const withoutMods = Math.round(
+            500000 * acc * comboProgress + 500000 * Math.pow(acc, 5) * accuracyProgress + this.currentBonus,
+        );
+        this.score = Math.round(withoutMods * this.opts.modMultiplier);
     }
 
     private incrementCombo(): void {
@@ -186,6 +267,83 @@ export function lazerGrade(accuracy: number, misses: number, silver: boolean): G
     if (silver && rank === 'X') return 'XH';
     if (silver && rank === 'S') return 'SH';
     return rank;
+}
+
+/**
+ * Standardised maxima for a beatmap (full combo): the combo portion (max
+ * value × combo^0.5 per judgement) and the accuracy judgement count.
+ * Circles and spinner ends count 300; lazer slider heads count 300, ticks
+ * and repeats 30, tails 150; stable slider heads count nothing (combo only)
+ * and the slider end counts 300 without changing combo. Spinner spins are
+ * bonus (no progress).
+ */
+export function computeStandardisedMaxima(
+    beatmap: PlayableBeatmap,
+    mechanics: GameplayMechanics,
+): { maxComboPortion: number; maxAccuracyCount: number } {
+    let combo = 0;
+    let comboPortion = 0;
+    let accCount = 0;
+    for (const h of beatmap.hitObjects) {
+        if (h.kind === 'circle') {
+            combo++;
+            accCount++;
+            comboPortion += RESULT_VALUE.great * Math.pow(combo, LAZER_COMBO_EXPONENT);
+        } else if (h.kind === 'slider') {
+            if (mechanics === 'lazer') {
+                combo++;
+                accCount++;
+                comboPortion += RESULT_VALUE.great * Math.pow(combo, LAZER_COMBO_EXPONENT);
+                for (let i = 1; i < h.events.length; i++) {
+                    const kind = h.events[i].kind;
+                    const maxValue = kind === 'tail' ? LAZER_TAIL_VALUE : LAZER_TICK_VALUE;
+                    combo++;
+                    accCount++;
+                    comboPortion += maxValue * Math.pow(combo, LAZER_COMBO_EXPONENT);
+                }
+            } else {
+                // Stable head: combo only.
+                combo++;
+                for (let i = 1; i < h.events.length; i++) {
+                    const kind = h.events[i].kind;
+                    const maxValue = kind === 'tail' ? LAZER_TAIL_VALUE : LAZER_TICK_VALUE;
+                    combo++;
+                    accCount++;
+                    comboPortion += maxValue * Math.pow(combo, LAZER_COMBO_EXPONENT);
+                }
+                // Stable slider end: accuracy + combo portion, combo kept.
+                accCount++;
+                comboPortion += RESULT_VALUE.great * Math.pow(combo, LAZER_COMBO_EXPONENT);
+            }
+        } else {
+            combo++;
+            accCount++;
+            comboPortion += RESULT_VALUE.great * Math.pow(combo, LAZER_COMBO_EXPONENT);
+        }
+    }
+    return { maxComboPortion: comboPortion, maxAccuracyCount: accCount };
+}
+
+/** lazer standardised maxima (see computeStandardisedMaxima with lazer mechanics). */
+export function computeLazerMaxima(beatmap: PlayableBeatmap): { maxComboPortion: number; maxAccuracyCount: number } {
+    return computeStandardisedMaxima(beatmap, 'lazer');
+}
+
+/**
+ * Pure standardised score (see ScoreProcessor): 500k accuracy × combo
+ * progress + 500k accuracy^5 × judgement progress + bonus, times the mods.
+ */
+export function lazerStandardisedScore(
+    accuracy: number,
+    comboProgress: number,
+    accuracyProgress: number,
+    bonus: number,
+    modMultiplier: number,
+): number {
+    const withoutMods = Math.round(
+        500000 * accuracy * comboProgress + 500000 * Math.pow(accuracy, 5) * accuracyProgress + bonus,
+    );
+    return Math.round(withoutMods * modMultiplier);
 }
 
 /**

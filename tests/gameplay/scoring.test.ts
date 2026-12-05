@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import {
-    difficultyMultiplier, lazerGrade, resultForError, ScoreProcessor, sliderResult, spinnerResult,
+    difficultyMultiplier, lazerGrade, resultForError, ScoreProcessor, computeLazerMaxima,
+    lazerStandardisedScore, sliderResult, spinnerResult,
 } from '../../src/gameplay/scoring/ScoreProcessor';
 import type { GameplayMechanics } from '../../src/gameplay/scoring/mechanics';
 import { HealthProcessor } from '../../src/gameplay/scoring/HealthProcessor';
@@ -11,7 +12,7 @@ import { NO_MODS } from '../../src/gameplay/mods';
 import { makeMap } from '../beatmap/helpers';
 
 const make = (diff = 4, mods = 1, mechanics: GameplayMechanics = 'stable') =>
-    new ScoreProcessor({ difficultyMultiplier: diff, modMultiplier: mods, mechanics });
+    new ScoreProcessor({ difficultyMultiplier: diff, modMultiplier: mods, mechanics, scoringMode: 'classic' });
 
 describe('ScoreProcessor (ScoreV1)', () => {
     it('uses the combo before the hit for the multiplier', () => {
@@ -138,6 +139,106 @@ describe('ScoreProcessor (ScoreV1)', () => {
         // (5 + 4 + 6 + clamp(300 / 120 * 8, 0, 16)) / 38 * 5 = (15 + 16) / 38 * 5 ≈ 4.08 → 4
         expect(difficultyMultiplier({ hp: 5, cs: 4, od: 6 }, 300, 120_000)).toBe(4);
         expect(difficultyMultiplier({ hp: 2, cs: 3, od: 2 }, 50, 120_000)).toBe(1);
+    });
+});
+
+describe('ScoreProcessor (standardised scoring, independent of mechanics)', () => {
+    const makeStd = (maxComboPortion: number, maxAccuracyCount: number, mods = 1, mechanics: GameplayMechanics = 'lazer') =>
+        new ScoreProcessor({ difficultyMultiplier: 4, modMultiplier: mods, mechanics, scoringMode: 'standardised', maxComboPortion, maxAccuracyCount });
+
+    it('single circle matches lazer: great 1M, ok 168724, meh 83398', () => {
+        const maxCombo = 300 * Math.sqrt(1);
+        for (const [result, expected] of [['great', 1_000_000], ['ok', 168_724], ['meh', 83_398]] as const) {
+            const s = makeStd(maxCombo, 1);
+            s.applyMain(result, true);
+            expect(s.score).toBe(expected);
+        }
+    });
+
+    it('miss breaks combo and gives 0 progress for its combo share', () => {
+        // 4 circles, miss the 3rd: combo 1,2,0,1; max combo portion is FC (1+sqrt2+sqrt3+2).
+        const maxCombo = 300 * (1 + Math.sqrt(2) + Math.sqrt(3) + 2);
+        const s = makeStd(maxCombo, 4);
+        s.applyMain('great', true);
+        s.applyMain('great', true);
+        s.applyMain('miss', true);
+        s.applyMain('great', true);
+        // Accuracy 900/1200=0.75; combo portion (300+300*sqrt2)/max; acc progress 4/4.
+        expect(s.accuracy).toBeCloseTo(0.75);
+        expect(s.score).toBeLessThan(1_000_000);
+        expect(s.score).toBeGreaterThan(0);
+        expect(s.combo).toBe(1);
+    });
+
+    it('slider ticks and tails count toward standardised score; missed tail keeps combo', () => {
+        // Circle + slider (head + tick + tail): 1 + 3 judgements = 4 accuracy judgements.
+        const maxCombo = 300 * 1 + 300 * Math.sqrt(2) + 30 * Math.sqrt(3) + 150 * 2;
+        const s = makeStd(maxCombo, 4);
+        s.applyMain('great', true); // circle
+        s.applyMain('great', true); // slider head
+        s.applyNested('tick', true);
+        s.applyNested('tail', false); // missed tail: no combo break, no score, but acc progress
+        expect(s.combo).toBe(3);
+        expect(s.sliderEndsTotal).toBe(1);
+        expect(s.sliderEndsHit).toBe(0);
+        expect(s.score).toBeLessThan(1_000_000);
+        const full = makeStd(maxCombo, 4);
+        full.applyMain('great', true);
+        full.applyMain('great', true);
+        full.applyNested('tick', true);
+        full.applyNested('tail', true);
+        expect(full.score).toBe(1_000_000);
+    });
+
+    it('spinner spins are bonus only (10 / 50)', () => {
+        const maxCombo = 300 * 1;
+        const s = makeStd(maxCombo, 1);
+        s.applyMain('great', true);
+        expect(s.score).toBe(1_000_000);
+        s.applySpin(false);
+        expect(s.score).toBe(1_000_010);
+        s.applySpin(true);
+        expect(s.score).toBe(1_000_060);
+    });
+
+    it('standardised score is independent of mechanics; accuracy uses base-score ratio', () => {
+        const maxCombo = 300 * (1 + Math.sqrt(2));
+        const play = (mechanics: GameplayMechanics) => {
+            const s = makeStd(maxCombo, 2, 1, mechanics);
+            s.applyMain('great', true);
+            s.applyMain('ok', true); // head/timing gives 100
+            return s;
+        };
+        const lazer = play('lazer');
+        const stable = play('stable');
+        expect(stable.score).toBe(lazer.score);
+        // standardised uses base-score ratio (not the stable count formula)
+        expect(stable.accuracy).toBeCloseTo(lazer.accuracy);
+        expect(stable.accuracy).toBeCloseTo((300 + 100) / 600);
+    });
+
+    it('computeLazerMaxima matches a real beatmap and FC scores 1M', () => {
+        const map = parseOsu(makeMap({ objects: ['100,100,1000,1,0,0:0:0:0:', '150,150,2000,2,0,B|250:150,1,100'] }));
+        const beatmap = buildPlayableBeatmap(map, NO_MODS);
+        const { maxComboPortion, maxAccuracyCount } = computeLazerMaxima(beatmap);
+        expect(maxAccuracyCount).toBeGreaterThan(beatmap.hitObjects.length);
+        expect(maxComboPortion).toBeGreaterThan(0);
+        const s = new ScoreProcessor({
+            difficultyMultiplier: 4, modMultiplier: 1, mechanics: 'lazer', scoringMode: 'standardised', maxComboPortion, maxAccuracyCount,
+        });
+        // FC the map through the processor: circles via applyMain, slider via head + nested.
+        for (const h of beatmap.hitObjects) {
+            if (h.kind === 'circle') s.applyMain('great', true);
+            else if (h.kind === 'slider') {
+                s.applyMain('great', true);
+                for (let i = 1; i < h.events.length; i++) {
+                    const k = h.events[i].kind;
+                    s.applyNested(k === 'tail' ? 'tail' : 'tick', true);
+                }
+            } else s.applyMain('great', true);
+        }
+        expect(s.score).toBe(1_000_000);
+        expect(lazerStandardisedScore(1, 1, 1, 0, 1)).toBe(1_000_000);
     });
 });
 

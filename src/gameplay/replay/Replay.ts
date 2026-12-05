@@ -1,7 +1,7 @@
 import { deflateSync, inflateSync } from 'fflate';
 import type { GameplayButton } from '../input/GameplayInput';
 import type { ModAcronym, ModSettingsMap } from '../mods';
-import type { GameplayMechanics } from '../scoring/mechanics';
+import type { GameplayMechanics, ScoringMode } from '../scoring/mechanics';
 
 /**
  * Score replays (lazer's Replay / LegacyReplayFrame). A replay is the
@@ -50,6 +50,8 @@ export interface ReplayInfo {
     mods: ModAcronym[];
     modSettings?: ModSettingsMap;
     mechanics: GameplayMechanics;
+    /** Scoring mode the play used (absent: classic/default). */
+    scoringMode?: ScoringMode;
     player: string;
     date: number;
 }

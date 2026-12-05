@@ -6,7 +6,7 @@
  */
 import { Signal } from '../core/Signal';
 import { modSettingsOf, parseLegacyModString, sortedMods, withSettings, type ModAcronym, type ModSettingsMap } from '../gameplay/mods';
-import type { GameplayMechanics } from '../gameplay/scoring/mechanics';
+import type { GameplayMechanics, ScoringMode } from '../gameplay/scoring/mechanics';
 import { openAppDatabase, type AppDatabase } from './idb';
 import { migrateOnce, readLegacyData, type LegacyHistoryEntry, type LegacySource } from './legacy';
 
@@ -45,6 +45,8 @@ export interface ScoreRecord {
     legacy?: boolean;
     /** Gameplay mechanics the score was set with (absent: set before they were recorded). */
     mechanics?: GameplayMechanics;
+    /** Scoring mode the score was set with (absent: classic/default). */
+    scoringMode?: ScoringMode;
     /** A replay is stored for this score (see `replay`). */
     hasReplay?: boolean;
     /** Performance points when it was set (wosu!'s estimate; absent on older scores). */

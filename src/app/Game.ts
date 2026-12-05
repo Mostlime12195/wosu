@@ -21,7 +21,7 @@ import { BeatmapLibrary, type LibrarySet } from '../beatmap/Library';
 import type { DifficultySummary } from '../beatmap/types';
 import { NO_MODS, modSettingsOf, sanitizeMods, sortedMods, type ModSet } from '../gameplay/mods';
 import { decodeReplay, type ReplayInfo } from '../gameplay/replay/Replay';
-import { DEFAULT_MECHANICS } from '../gameplay/scoring/mechanics';
+import { DEFAULT_MECHANICS, DEFAULT_SCORING_MODE } from '../gameplay/scoring/mechanics';
 import { textureFromBlob, TextureCache, textureFromUrl } from '../graphics/textures';
 import { InputManager, KeyPriority } from '../input/InputManager';
 import { resolveBindings, type Action } from '../input/bindings';
@@ -894,6 +894,7 @@ export class Game {
             mods: score.mods,
             modSettings: score.modSettings,
             mechanics: score.mechanics ?? DEFAULT_MECHANICS,
+            scoringMode: score.scoringMode ?? DEFAULT_SCORING_MODE,
             player: score.player,
             date: score.date,
         });
